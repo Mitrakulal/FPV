@@ -58,8 +58,81 @@ let analogMix = 0;
 let wasCrashed = false;
 let flash = 0;
 let menuOpen = true;
+let tuningOpen = false;
 let sessionStarted = false;
 let courseComplete = false;
+
+// ---------------------------------------------------------- feel tuning
+interface FeelSettings {
+  centerRate: number;
+  maxRate: number;
+  rateExpo: number;
+  throttleExpo: number;
+  throttleMid: number;
+  camTiltDeg: number;
+  windSpeed: number;
+  windGust: number;
+  windDirectionDeg: number;
+  airMode: boolean;
+  pidP: number;
+  pidI: number;
+  pidD: number;
+}
+
+const FEEL_DEFAULTS: FeelSettings = {
+  centerRate: 220,
+  maxRate: 800,
+  rateExpo: 0.55,
+  throttleExpo: 0,
+  throttleMid: 0.5,
+  camTiltDeg: 24,
+  windSpeed: 2.2,
+  windGust: 0.45,
+  windDirectionDeg: 35,
+  airMode: true,
+  pidP: DEFAULT_PARAMS.pid.p,
+  pidI: DEFAULT_PARAMS.pid.i,
+  pidD: DEFAULT_PARAMS.pid.d,
+};
+const FEEL_KEY = 'fpv.feel.v1';
+
+function loadFeel(): FeelSettings {
+  try {
+    const raw = localStorage.getItem(FEEL_KEY);
+    if (raw) return { ...FEEL_DEFAULTS, ...(JSON.parse(raw) as Partial<FeelSettings>) };
+  } catch {
+    /* storage can be unavailable in private windows */
+  }
+  return { ...FEEL_DEFAULTS };
+}
+let feel: FeelSettings = loadFeel();
+
+function saveFeel(): void {
+  try {
+    localStorage.setItem(FEEL_KEY, JSON.stringify(feel));
+  } catch {
+    /* ignore */
+  }
+}
+
+/** Push the tuning panel values into the live physics parameters. */
+function applyFeel(): void {
+  const p = sim.params;
+  p.rates.center = [feel.centerRate, Math.round(feel.centerRate * 0.9), feel.centerRate];
+  p.rateMax = [feel.maxRate, Math.round(feel.maxRate * 0.625), feel.maxRate];
+  p.rates.expo = feel.rateExpo;
+  p.throttleCurve.expo = feel.throttleExpo;
+  p.throttleCurve.mid = feel.throttleMid;
+  p.airMode = feel.airMode;
+  // The Tesseract hall is indoors: no wind in there, whatever the panel says.
+  p.windSpeed = activeKind === 'indoor' ? 0 : feel.windSpeed;
+  p.windGust = feel.windGust;
+  p.windDirectionDeg = feel.windDirectionDeg;
+  p.pid.p = feel.pidP;
+  p.pid.i = feel.pidI;
+  p.pid.d = feel.pidD;
+  camTilt = (feel.camTiltDeg * Math.PI) / 180;
+}
 
 const input = new InputClient((code) => onKey(code));
 
@@ -76,6 +149,7 @@ function setWorld(kind: WorldKind): void {
   sim.colliders = next.colliders;
   sim.ramps = next.ramps;
   sim.platforms = next.platforms;
+  applyFeel();
   sim.reset();
   next.training?.reset();
   sim.state.quat = { x: 0, y: 0, z: 0, w: 1 };
@@ -98,7 +172,7 @@ function startMode(kind: WorldKind, fromUrl = false): void {
   input.disarmKeyboard();
   chase = false;
   overview = false;
-  camTilt = (24 * Math.PI) / 180;
+  applyFeel();
 
   if (fromUrl) {
     overview = urlParams.get('view') === 'overview';
@@ -141,6 +215,15 @@ function reset() {
 }
 
 function onKey(code: string) {
+  if (code === 'KeyT') {
+    setTuning(!tuningOpen);
+    audio.ensure();
+    return;
+  }
+  if (tuningOpen) {
+    if (code === 'Escape') setTuning(false);
+    return;
+  }
   if (code === 'KeyM') {
     audio.toggleMuted();
     syncAudioUi();
@@ -198,6 +281,9 @@ const hud = {
   alt: el<HTMLSpanElement>('alt'),
   spd: el<HTMLSpanElement>('spd'),
   volts: el<HTMLSpanElement>('volts'),
+  voltLine: el<HTMLDivElement>('voltLine'),
+  packLine: el<HTMLDivElement>('packLine'),
+  windLine: el<HTMLDivElement>('windLine'),
   tilt: el<HTMLSpanElement>('tilt'),
   progress: el<HTMLDivElement>('progress'),
   mapName: el<HTMLSpanElement>('mapName'),
@@ -252,6 +338,107 @@ volSlider.addEventListener('input', () => {
   audio.ensure();
   audio.setVolume(Number(volSlider.value) / 100);
   syncAudioUi();
+});
+
+// ---------------------------------------------------------- tuning panel
+const tuningEl = el<HTMLDivElement>('tuning');
+const tuningGrid = el<HTMLDivElement>('tuningGrid');
+
+interface TuneField {
+  key: keyof FeelSettings;
+  label: string;
+  min: number;
+  max: number;
+  step: number;
+  format: (v: number) => string;
+}
+const TUNE_FIELDS: TuneField[] = [
+  { key: 'centerRate', label: 'CENTRE RATE', min: 80, max: 400, step: 5, format: (v) => `${v.toFixed(0)}°/s` },
+  { key: 'maxRate', label: 'MAX RATE', min: 300, max: 1200, step: 10, format: (v) => `${v.toFixed(0)}°/s` },
+  { key: 'rateExpo', label: 'RATE EXPO', min: 0, max: 0.9, step: 0.01, format: (v) => v.toFixed(2) },
+  { key: 'throttleExpo', label: 'THROTTLE EXPO', min: 0, max: 0.8, step: 0.01, format: (v) => v.toFixed(2) },
+  { key: 'throttleMid', label: 'THROTTLE MID', min: 0.2, max: 0.8, step: 0.01, format: (v) => v.toFixed(2) },
+  { key: 'camTiltDeg', label: 'CAMERA TILT', min: 0, max: 60, step: 1, format: (v) => `${v.toFixed(0)}°` },
+  { key: 'windSpeed', label: 'WIND (OUTDOOR)', min: 0, max: 10, step: 0.1, format: (v) => `${v.toFixed(1)} m/s` },
+  { key: 'windGust', label: 'GUSTINESS', min: 0, max: 1, step: 0.05, format: (v) => `${Math.round(v * 100)}%` },
+  { key: 'windDirectionDeg', label: 'WIND TOWARD', min: 0, max: 355, step: 5, format: (v) => `${v.toFixed(0)}°` },
+  { key: 'pidP', label: 'PID · P', min: 0.02, max: 0.2, step: 0.005, format: (v) => v.toFixed(3) },
+  { key: 'pidI', label: 'PID · I', min: 0, max: 1.5, step: 0.05, format: (v) => v.toFixed(2) },
+  { key: 'pidD', label: 'PID · D', min: 0, max: 0.006, step: 0.0002, format: (v) => v.toFixed(4) },
+];
+const tuneInputs = new Map<keyof FeelSettings, HTMLInputElement>();
+const tuneOutputs = new Map<keyof FeelSettings, HTMLOutputElement>();
+
+function syncTuningPanel(): void {
+  for (const f of TUNE_FIELDS) {
+    const inputEl = tuneInputs.get(f.key);
+    const out = tuneOutputs.get(f.key);
+    const v = feel[f.key] as number;
+    if (inputEl) inputEl.value = String(v);
+    if (out) out.textContent = f.format(v);
+  }
+  const air = tuneInputs.get('airMode');
+  if (air) air.checked = feel.airMode;
+}
+
+for (const f of TUNE_FIELDS) {
+  const row = document.createElement('label');
+  row.className = 'tune-row';
+  const name = document.createElement('span');
+  name.textContent = f.label;
+  const out = document.createElement('output');
+  const slider = document.createElement('input');
+  slider.type = 'range';
+  slider.min = String(f.min);
+  slider.max = String(f.max);
+  slider.step = String(f.step);
+  slider.addEventListener('input', () => {
+    (feel[f.key] as number) = Number(slider.value);
+    out.textContent = f.format(Number(slider.value));
+    applyFeel();
+    saveFeel();
+  });
+  row.append(name, out, slider);
+  tuningGrid.append(row);
+  tuneInputs.set(f.key, slider);
+  tuneOutputs.set(f.key, out);
+}
+{
+  const row = document.createElement('label');
+  row.className = 'tune-row';
+  const name = document.createElement('span');
+  name.textContent = 'AIR MODE (IDLE + AUTHORITY AT ZERO THROTTLE)';
+  const out = document.createElement('output');
+  out.textContent = 'ON';
+  const box = document.createElement('input');
+  box.type = 'checkbox';
+  box.addEventListener('change', () => {
+    feel.airMode = box.checked;
+    out.textContent = box.checked ? 'ON' : 'OFF';
+    applyFeel();
+    saveFeel();
+  });
+  row.append(name, out, box);
+  tuningGrid.append(row);
+  tuneInputs.set('airMode', box);
+}
+syncTuningPanel();
+applyFeel();
+
+function setTuning(open: boolean): void {
+  tuningOpen = open;
+  tuningEl.hidden = !open;
+  if (open) syncTuningPanel();
+  accumulator = 0;
+  last = performance.now();
+}
+el<HTMLButtonElement>('tuneBtn').addEventListener('click', () => setTuning(true));
+el<HTMLButtonElement>('tuneClose').addEventListener('click', () => setTuning(false));
+el<HTMLButtonElement>('tuneReset').addEventListener('click', () => {
+  feel = { ...FEEL_DEFAULTS };
+  syncTuningPanel();
+  applyFeel();
+  saveFeel();
 });
 
 function setBanner(text: string | null, kind: 'lost' | 'crashed' | null = null) {
@@ -412,6 +599,18 @@ function updateHud(now: number) {
   hud.alt.textContent = s.pos.y.toFixed(1);
   hud.spd.textContent = Math.hypot(s.vel.x, s.vel.y, s.vel.z).toFixed(1);
   hud.volts.textContent = s.voltage.toFixed(1);
+  hud.voltLine.classList.toggle('low', s.lowBattery);
+  hud.packLine.textContent =
+    `${Math.round(s.chargeMah)}mAh · ${s.currentA.toFixed(1)}A · ${Math.round(s.soc * 100)}% pack`;
+  const windMag = Math.hypot(s.wind.x, s.wind.z);
+  if (activeKind === 'indoor') hud.windLine.textContent = 'wind calm · indoor';
+  else if (windMag < 0.3) hud.windLine.textContent = 'wind calm';
+  else {
+    const dirs = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
+    const compass = dirs[Math.round(((feel.windDirectionDeg % 360) / 45)) % 8];
+    hud.windLine.textContent =
+      `wind ${windMag.toFixed(1)}m/s →${compass}${feel.windGust > 0.15 ? ' gusting' : ''}`;
+  }
   hud.tilt.textContent = `${Math.round(sim.tilt() * DEG)}°`;
 
   hud.progress.textContent = courseComplete
@@ -423,7 +622,7 @@ function updateHud(now: number) {
 
   hud.armPill.textContent = armed ? 'ARMED' : 'DISARMED';
   hud.armPill.classList.toggle('armed', armed);
-  hud.modePill.textContent = inp.angle ? 'ANGLE' : 'ACRO';
+  hud.modePill.textContent = `${inp.angle ? 'ANGLE' : 'ACRO'}${feel.airMode ? ' · AIR' : ''}`;
   hud.helpPhone.textContent = pad
     ? `gamepad: ${pad.slice(0, 36)} · A arm · B reset`
     : link.fresh
@@ -458,8 +657,8 @@ function frame(now: number) {
   fpsEma = fpsEma * 0.9 + (1 / Math.max(rawDt, 0.0001)) * 0.1;
   frameEma = frameEma * 0.9 + rawDt * 1000 * 0.1;
 
-  input.update(dt);
-  if (!menuOpen) {
+  if (!tuningOpen) input.update(dt);
+  if (!menuOpen && !tuningOpen) {
     accumulator += dt;
     let steps = 0;
     const limitTicks = 400;
@@ -517,7 +716,9 @@ function frame(now: number) {
     motors: s.motors,
     armed: armedSignal,
     crashed: s.crashed,
-    paused: menuOpen,
+    paused: menuOpen || tuningOpen,
+    windSpeed: Math.hypot(s.wind.x, s.wind.z),
+    lowBattery: s.lowBattery,
     speed: Math.hypot(s.vel.x, s.vel.y, s.vel.z),
     verticalSpeed: s.vel.y,
     bumps: s.bumps,
@@ -618,6 +819,10 @@ setTimeout(() => hud.boot.remove(), 700);
   worlds,
   activeWorld: () => activeWorld,
   sim,
+  get feel() {
+    return feel;
+  },
+  applyFeel,
   camera,
   input,
   post,

@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+- **v0.4 "Feel" (in progress): air mode** — armed motors idle and keep full attitude
+  authority at zero throttle, with Betaflight-style mixer shifting so rotation in a dive
+  does not add a thrust jump. Switching air mode off in the tuning panel restores the
+  dead-stick fall.
+- **Actual-style rates + throttle curve** — soft centre (220 °/s), full 800 °/s at the
+  stops, rate expo, throttle expo/mid, all live in the new **TUNE panel** (`T` key or the
+  TUNE button): rates, expo, camera tilt, wind, PID and air mode, persisted per laptop.
+- **Wind and gusts outdoors** — a moving air mass (default 2.2 m/s, gusting) that drag
+  acts against, shoves the airframe around, and is audible; the indoor hall stays calm.
+  The HUD shows wind speed/direction.
+- **Ground effect, vortex ring state and anisotropic drag** — extra lift in the last
+  prop-diameter above a surface, thrust loss and shaking when descending into your own
+  downwash with no forward speed, and a flat fall braking harder than a knife-edge dive.
+- **A battery that drains** — current draw, mAh used and pack percentage on the HUD,
+  resting voltage falling with charge, sag growing as the pack empties, thrust fading,
+  hover throttle rising, and a flashing low-pack warning with buzzer beeps. Every restart
+  is a fresh pack.
+
 - USB gamepads and RC simulator dongles are read directly through the browser's Gamepad
   API: left stick throttle/yaw, right stick pitch/roll, A arms, B restarts. The HUD shows
   GAMEPAD when one is connected, and the keyboard remains the fallback.

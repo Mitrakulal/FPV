@@ -51,6 +51,10 @@ possible but is not part of the current build.
   full freestyle rate model. The top-right button switches between them.
 - **1 kHz physics** — quaternion rigid body, gyroscopic coupling, linear + quadratic drag,
   motor lag, differential-thrust torque, yaw reaction, battery sag and prop-wash disturbance.
+- **v0.4 Feel** — air mode with idle-up, Actual-style rates and a throttle curve, wind and
+  gusts outdoors, ground effect, vortex ring state, anisotropic drag, and a battery that
+  actually drains (current, mAh, fading thrust, low-pack buzzer). Press `T` for the tuning
+  panel: rates, expo, camera tilt, wind, PID and air mode, saved per laptop.
 - **Forgiving contact model** — light bumps bounce and slide; only hard impacts or a
   nearly-inverted ground strike end the attempt.
 - **Two worlds** — an outdoor airfield + skate park for free flight and an indoor
@@ -146,6 +150,7 @@ Arrow keys   pitch / roll
 Space        arm / disarm
 R            restart from the start line
 C / O        chase / overview camera
+T            tuning panel (rates, expo, wind, PID, air mode)
 [ / ]        camera tilt
 V            analog look
 M            mute audio (volume lives in the map menu)
@@ -191,10 +196,12 @@ disarms the transmitter and releases the sticks.
 | Thrust-to-weight | 7.8 : 1 |
 | Hover throttle | ≈ 36% at a full pack |
 | Thrust curve | proportional to throttle², with first-order motor lag (τ = 20 ms) |
-| Rate limits (ACRO) | 800 °/s pitch, 500 °/s yaw, 800 °/s roll |
+| Rate limits (ACRO) | Actual-style: 220 °/s centre, 800 °/s max pitch/roll, 500 °/s yaw, expo 0.55 |
 | ANGLE mode | ±45° lean, 250 °/s yaw cap, ≈ 0.2 s step response |
 | Drag | linear 0.05, quadratic 0.012 |
-| Battery | 25.2 V full pack, 2.4 V sag at full load |
+| Battery | 6S 1300 mAh, 25.2 V full, drains with current draw, sag grows as it empties |
+| Air mode | Idle-up at 5.5% throttle, full authority at zero stick (toggle in tuning panel) |
+| Wind | Outdoor air mass with gusts (default 2.2 m/s); indoor hall is calm |
 | Disturbances | prop wash while descending, angular damping, gyroscopic coupling |
 | Integration | fixed 1 kHz accumulator, quaternion orientation |
 
@@ -334,7 +341,7 @@ Numbers from the development machine (Windows, Chrome, USB-tethered Android phon
 | Physics tick rate | 1,000–1,100 Hz |
 | Phone page send rate | 140–250 Hz (browser timer limits) |
 | Render loop | GPU-bound; live frame time is shown in the HUD |
-| Unit tests | 31 |
+| Unit tests | 41 |
 
 The physics tick is independent of render frame rate: a slow frame does not slow the
 flight model, and the HUD exposes both rates so the claim is checkable. Frame time depends on
@@ -403,7 +410,7 @@ The server binds to `127.0.0.1:8080`. The sim accepts `?map=airfield|indoor`,
 ## Testing
 
 ```bat
-npm test                    :: 31 physics + protocol tests
+npm test                    :: 41 physics + protocol tests
 npm run typecheck           :: strict TypeScript check
 node tools/smoke.ts         :: server up, pages served, 250 Hz relay, phone reset
 node tools/tx-test.mjs      :: touch drag, throttle hold, arm guard (server must run)
@@ -436,9 +443,9 @@ rejection and axis conversion.
 | 6 | Optional ViGEm bridge for third-party sims | Exploratory |
 | 7 | Native Windows launcher, portable ZIP, per-user installer | Done |
 
-Current limitations, stated plainly: **air mode / idle-up is not implemented**; the indoor
-course is deliberately linear and untimed, and there is no lap timer, split or ghost; the
-in-sim rates/PID/camera panel is not built; the native launcher and installer target Windows
+Current limitations, stated plainly: the indoor
+course is deliberately linear and untimed, and there is no lap timer, split or ghost; wind
+is a uniform gusting air mass with no building-wake turbulence yet; the native launcher and installer target Windows
 (the server itself remains platform-neutral); the installer is unsigned. The flight model,
 ANGLE/ACRO modes, crash model, two maps and phone link are working and tested. See
 [`docs/ROADMAP.md`](docs/ROADMAP.md) for the next steps,

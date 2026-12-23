@@ -41,6 +41,24 @@ export interface QuadParams {
   sagVolts: number;
   packVolts: number;
   turbulence: number; // 0..1
+  /** Actual-style rates: centre sensitivity (deg/s per full stick at centre)
+   *  per pitch/yaw/roll, shaped by expo toward rateMax at full stick. */
+  rates: { center: [number, number, number]; expo: number };
+  /** Betaflight-style throttle curve. expo 0 + mid 0.5 is the identity. */
+  throttleCurve: { expo: number; mid: number };
+  /** Air mode: keep idle motors + full attitude authority at zero throttle. */
+  airMode: boolean;
+  idleThrottle: number; // 0..1 motor idle when armed in air mode
+  /** Steady wind the air mass moves at, plus gustiness 0..1. Direction is
+   *  where the wind blows toward: 0 = -Z (down the strip), 90 = +X. */
+  windSpeed: number; // m/s
+  windDirectionDeg: number;
+  windGust: number; // 0..1
+  /** Extra lift in the last prop-diameter above a surface. */
+  groundEffect: { strength: number; height: number };
+  /** Usable pack size and the current draw at full thrust, for drain/mAh. */
+  packCapacityMah: number;
+  maxCurrentA: number;
 }
 
 export const DEFAULT_PARAMS: QuadParams = {
@@ -67,7 +85,64 @@ export const DEFAULT_PARAMS: QuadParams = {
   sagVolts: 2.4,
   packVolts: 25.2,
   turbulence: 0.35,
+  // Soft around centre for precise lines, full 800 deg/s at the stops.
+  rates: { center: [220, 200, 220], expo: 0.55 },
+  throttleCurve: { expo: 0, mid: 0.5 },
+  airMode: true,
+  idleThrottle: 0.055,
+  windSpeed: 0,
+  windDirectionDeg: 35,
+  windGust: 0.45,
+  groundEffect: { strength: 0.12, height: 0.18 },
+  packCapacityMah: 1300,
+  maxCurrentA: 110,
 };
+
+/**
+ * Actual-style rate curve: the slope at centre stick is `center` deg/s, full
+ * stick is exactly `max` deg/s, and expo decides how late the rate arrives.
+ */
+export function actualRateDeg(stick: number, center: number, max: number, expo: number): number {
+  const x = clamp(stick, -1, 1);
+  const a = Math.abs(x);
+  const shaped = center * a + (max - center) * Math.pow(a, 1 + 2 * clamp(expo, 0, 1));
+  return Math.sign(x) * shaped;
+}
+
+/** Throttle curve through (0,0), (0.5, mid) and (1,1), softened by expo. */
+export function throttleCurveValue(throttle: number, expo: number, mid: number): number {
+  const t = clamp(throttle, 0, 1);
+  const m = clamp(mid, 0.05, 0.95);
+  // Power curve pinned so half stick lands exactly on `mid`.
+  const gamma = Math.log(m) / Math.log(0.5);
+  const pinned = Math.pow(t, gamma);
+  const e = clamp(expo, 0, 1);
+  return clamp((1 - e) * pinned + e * pinned * pinned * pinned, 0, 1);
+}
+
+/**
+ * Resting (no-load) pack voltage for a state of charge 0..1, scaled from a
+ * 6S curve: 25.2 V full, ~22.8 V at half, 19.8 V empty.
+ */
+export function restingVoltage(soc: number, packVolts: number): number {
+  const pts: Array<[number, number]> = [
+    [0, 19.8],
+    [0.1, 21.0],
+    [0.25, 21.9],
+    [0.5, 22.8],
+    [0.8, 24.0],
+    [1, 25.2],
+  ];
+  const x = clamp(soc, 0, 1);
+  for (let i = 1; i < pts.length; i++) {
+    const [x1, y1] = pts[i]!;
+    if (x <= x1) {
+      const [x0, y0] = pts[i - 1]!;
+      return ((y0 + ((y1 - y0) * (x - x0)) / (x1 - x0)) / 25.2) * packVolts;
+    }
+  }
+  return packVolts;
+}
 
 export interface Vec3 {
   x: number;
@@ -90,6 +165,16 @@ export interface QuadState {
   motors: [number, number, number, number]; // 0..1 commanded
   thrust: [number, number, number, number]; // newtons, actual
   voltage: number;
+  /** Instantaneous current draw and charge used since the pack was fresh. */
+  currentA: number;
+  chargeMah: number;
+  /** State of charge 0..1 and the low-pack warning the OSD flashes. */
+  soc: number;
+  lowBattery: boolean;
+  /** Current wind vector (m/s, gusts included) and ground-effect lift factor. */
+  wind: Vec3;
+  groundEffect: number;
+  armedTime: number;
   crashed: boolean;
   time: number;
   /**
@@ -177,7 +262,14 @@ export class QuadSim {
   private steps = 0;
 
   constructor(params: QuadParams = DEFAULT_PARAMS) {
-    this.params = { ...params, pid: { ...params.pid }, angle: { ...params.angle } };
+    this.params = {
+      ...params,
+      pid: { ...params.pid },
+      angle: { ...params.angle },
+      rates: { ...params.rates, center: [...params.rates.center] },
+      throttleCurve: { ...params.throttleCurve },
+      groundEffect: { ...params.groundEffect },
+    };
     this.state = this.initialState();
   }
 
@@ -190,6 +282,13 @@ export class QuadSim {
       motors: [0, 0, 0, 0],
       thrust: [0, 0, 0, 0],
       voltage: this.params.packVolts,
+      currentA: 0,
+      chargeMah: 0,
+      soc: 1,
+      lowBattery: false,
+      wind: { x: 0, y: 0, z: 0 },
+      groundEffect: 1,
+      armedTime: 0,
       crashed: false,
       time: 0,
       bumps: 0,
@@ -267,30 +366,63 @@ export class QuadSim {
     }
   }
 
-  /** Throttle that holds altitude in still air (0..1), including pack sag. */
+  /** Throttle that holds altitude in still air (0..1), including pack sag
+   *  and whatever charge is left in the pack right now. */
   hoverThrottle(): number {
     const p = this.params;
     const weight = p.mass * 9.81;
+    const resting = restingVoltage(this.state.soc, p.packVolts);
     let fraction = weight / (4 * p.maxThrustPerMotor);
     for (let i = 0; i < 4; i++) {
-      const volts = p.packVolts - p.sagVolts * clamp(fraction, 0, 1);
+      const volts = resting - p.sagVolts * clamp(fraction, 0, 1);
       const scale = (volts / p.packVolts) ** 2;
       fraction = weight / (4 * p.maxThrustPerMotor * scale);
     }
-    return Math.sqrt(clamp(fraction, 0, 1));
+    const stick = Math.sqrt(clamp(fraction, 0, 1));
+    // Invert the throttle curve so the answer is a stick position.
+    let lo = 0;
+    let hi = 1;
+    for (let i = 0; i < 24; i++) {
+      const mid = (lo + hi) / 2;
+      if (throttleCurveValue(mid, p.throttleCurve.expo, p.throttleCurve.mid) < stick) lo = mid;
+      else hi = mid;
+    }
+    return (lo + hi) / 2;
+  }
+
+  /** Wind vector for this tick: steady flow plus slow deterministic gusts. */
+  private windVector(): Vec3 {
+    const p = this.params;
+    const t = this.state.time;
+    const gust =
+      1 +
+      p.windGust *
+        (0.32 * Math.sin(t * 0.7) + 0.22 * Math.sin(t * 1.7 + 1.3) + 0.14 * Math.sin(t * 3.1 + 4));
+    const speed = Math.max(0, p.windSpeed * gust);
+    const dir = p.windDirectionDeg * DEG;
+    return {
+      x: Math.sin(dir) * speed,
+      y: p.windGust * p.windSpeed * 0.07 * Math.sin(t * 1.3 + 0.6),
+      z: -Math.cos(dir) * speed,
+    };
   }
 
   step(dt: number, input: Inputs): void {
     const p = this.params;
     const s = this.state;
+    s.wind = this.windVector();
     if (s.crashed) {
       // Dead quad: no motors, no control. Let it drop and settle instead of
-      // freezing in mid-air where it hit something.
-      const deadSpeed = Math.hypot(s.vel.x, s.vel.y, s.vel.z);
+      // freezing in mid-air where it hit something. Drag acts on the air
+      // relative velocity, so a wreck still drifts downwind as it falls.
+      const rvx = s.vel.x - s.wind.x;
+      const rvy = s.vel.y - s.wind.y;
+      const rvz = s.vel.z - s.wind.z;
+      const deadSpeed = Math.hypot(rvx, rvy, rvz);
       const deadDrag = (p.dragLin + p.dragQuad * deadSpeed) / p.mass;
-      s.vel.x -= deadDrag * s.vel.x * dt;
-      s.vel.y += (-9.81 - deadDrag * s.vel.y) * dt;
-      s.vel.z -= deadDrag * s.vel.z * dt;
+      s.vel.x -= deadDrag * rvx * dt;
+      s.vel.y += (-9.81 - deadDrag * rvy) * dt;
+      s.vel.z -= deadDrag * rvz * dt;
       s.pos.x += s.vel.x * dt;
       s.pos.y += s.vel.y * dt;
       s.pos.z += s.vel.z * dt;
@@ -347,9 +479,10 @@ export class QuadSim {
       // (yawing while pitched redistributes pitch into roll), so cap it.
       targetYaw = -input.yaw * Math.min(250, p.rateMax[1]) * DEG;
     } else {
-      targetPitch = setPitch * p.rateMax[0] * DEG; // + = nose up
-      targetYaw = -input.yaw * p.rateMax[1] * DEG; // + stick = nose right
-      targetRoll = -setRoll * p.rateMax[2] * DEG; // + stick = roll right
+      // Actual-style rates: gentle centre, full rate only at the stops.
+      targetPitch = actualRateDeg(setPitch, p.rates.center[0], p.rateMax[0], p.rates.expo) * DEG;
+      targetYaw = -actualRateDeg(input.yaw, p.rates.center[1], p.rateMax[1], p.rates.expo) * DEG;
+      targetRoll = -actualRateDeg(setRoll, p.rates.center[2], p.rateMax[2], p.rates.expo) * DEG;
     }
 
     // ---- rate PID -------------------------------------------------------
@@ -377,25 +510,58 @@ export class QuadSim {
 
     // ---- mixer (torque domain) -----------------------------------------
     // uPitch + = nose up, uRoll + = roll left, uYaw + = nose left, matching tau.
-    const thr = input.armed ? clamp(input.throttle, 0, 1) : 0;
-    const base = thr * thr; // thrust ~ rpm^2 -> hover near 35% throttle
-    const AUTH = p.mixAuth;
-    const mix = [
-      base + AUTH * (uPitch + uRoll - uYaw), // 0 FR (CCW)
-      base + AUTH * (uPitch - uRoll + uYaw), // 1 FL (CW)
-      base + AUTH * (-uPitch + uRoll + uYaw), // 2 RR (CW)
-      base + AUTH * (-uPitch - uRoll - uYaw), // 3 RL (CCW)
+    const thr = input.armed
+      ? throttleCurveValue(input.throttle, p.throttleCurve.expo, p.throttleCurve.mid)
+      : 0;
+    const idle = p.idleThrottle * p.idleThrottle; // idle in thrust-fraction terms
+    const base = input.armed && p.airMode ? Math.max(thr * thr, idle) : thr * thr;
+    // Without air mode, attitude authority dies with the throttle: at zero
+    // stick the motors stop and the quad just falls, like a real one with
+    // air mode switched off. Air mode keeps full authority in a dive.
+    const authority = !input.armed ? 0 : p.airMode ? 1 : clamp(thr / 0.08, 0, 1);
+    const AUTH = p.mixAuth * authority;
+    const diff = [
+      AUTH * (uPitch + uRoll - uYaw), // 0 FR (CCW)
+      AUTH * (uPitch - uRoll + uYaw), // 1 FL (CW)
+      AUTH * (-uPitch + uRoll + uYaw), // 2 RR (CW)
+      AUTH * (-uPitch - uRoll - uYaw), // 3 RL (CCW)
     ];
+    let mix = diff.map((d) => base + d);
+    if (input.armed && p.airMode) {
+      // Betaflight air-mode mixing: shift/scale the whole mix so no motor
+      // drops below idle or saturates, preserving the attitude differentials
+      // instead of letting rotation at zero throttle add a thrust jump.
+      const lo = Math.min(...mix);
+      const hi = Math.max(...mix);
+      if (hi - lo > 1 - idle) {
+        const scale = (1 - idle) / (hi - lo);
+        mix = mix.map((m) => base + (m - base) * scale);
+      }
+      const lo2 = Math.min(...mix);
+      const hi2 = Math.max(...mix);
+      if (lo2 < idle) mix = mix.map((m) => m + (idle - lo2));
+      else if (hi2 > 1) mix = mix.map((m) => m - (hi2 - 1));
+    }
 
-    // ---- motors: lag + voltage sag + prop wash ---------------------------
+    // ---- motors: lag + battery + prop wash -------------------------------
+    // The pack drains: resting voltage falls with charge used, sag grows as
+    // the pack empties, and thrust fades with it. A fresh pack comes with
+    // every reset, the way swapping batteries at the field does.
+    s.soc = clamp(1 - s.chargeMah / Math.max(1, p.packCapacityMah), 0, 1);
+    const resting = restingVoltage(s.soc, p.packVolts);
     const prevTotal =
       s.thrust[0]! + s.thrust[1]! + s.thrust[2]! + s.thrust[3]!;
     const load = clamp(prevTotal / (4 * p.maxThrustPerMotor), 0, 1);
-    const voltage = p.packVolts - p.sagVolts * load;
+    const voltage = resting - p.sagVolts * (1 + (1 - s.soc) * 0.8) * load;
     const voltScale = (voltage / p.packVolts) ** 2;
 
-    const descending = s.vel.y < -2.5;
-    const wash = descending ? p.turbulence * clamp(-s.vel.y / 8, 0, 1) : 0;
+    // Vortex ring state: descending fast into your own downwash with little
+    // forward speed. Pitching forward out of it (horizontal speed) clears it;
+    // just adding throttle mostly makes the shaking worse.
+    const horizSpeed = Math.hypot(s.vel.x, s.vel.z);
+    const vrs =
+      clamp((-s.vel.y - 2) / 6, 0, 1) * clamp(1 - horizSpeed / 8, 0, 1);
+    const wash = p.turbulence * vrs;
     const alpha = 1 - Math.exp(-dt / Math.max(p.motorTau, 1e-4));
 
     for (let i = 0; i < 4; i++) {
@@ -405,6 +571,19 @@ export class QuadSim {
       s.thrust[i] = s.motors[i]! * p.maxThrustPerMotor * voltScale * jitter;
     }
     s.voltage += (voltage - s.voltage) * Math.min(1, dt * 8);
+    // Current draw follows thrust; charge integrates while armed.
+    const thrustLoad = clamp(
+      (s.thrust[0]! + s.thrust[1]! + s.thrust[2]! + s.thrust[3]!) /
+        (4 * p.maxThrustPerMotor),
+      0,
+      1,
+    );
+    s.currentA = input.armed ? 0.4 + p.maxCurrentA * Math.pow(thrustLoad, 1.25) : 0;
+    if (input.armed) {
+      s.chargeMah += (s.currentA * dt) / 3.6; // A·s -> mAh
+      s.armedTime += dt;
+    }
+    s.lowBattery = s.soc < 0.2 || (input.armed && s.voltage < (21.6 / 25.2) * p.packVolts);
     s.time += dt;
     this.steps++;
 
@@ -421,13 +600,34 @@ export class QuadSim {
 
     const thrustTotal = t[0]! + t[1]! + t[2]! + t[3]!;
 
+    // Ground effect: in the last prop-diameter above a surface the downwash
+    // has nowhere to go, so the same throttle lifts harder and the quad
+    // floats/skates on the cushion instead of settling cleanly.
+    const surface = this.surfaceAt(s.pos.x, s.pos.z, s.pos.y);
+    const heightAbove = Math.max(0, s.pos.y - (surface ?? 0));
+    s.groundEffect = input.armed
+      ? 1 + p.groundEffect.strength * Math.exp(-heightAbove / Math.max(0.01, p.groundEffect.height))
+      : 1;
+    const effectiveThrust = thrustTotal * s.groundEffect * (1 - 0.18 * vrs);
+
     // ---- integrate linear ------------------------------------------------
-    const speed = Math.hypot(s.vel.x, s.vel.y, s.vel.z);
-    const dragScale = p.dragLin + p.dragQuad * speed;
+    // Drag acts on velocity relative to the moving air mass (wind), and it
+    // is anisotropic: falling flat on the prop disc drags far more than
+    // sliding edge-on, which is why a flat drop feels braked and a dive
+    // knife-edge does not.
     const up = this.upVector();
-    const ax = (up.x * thrustTotal - dragScale * s.vel.x) / p.mass;
-    const ay = (up.y * thrustTotal - dragScale * s.vel.y) / p.mass - 9.81;
-    const az = (up.z * thrustTotal - dragScale * s.vel.z) / p.mass;
+    const rvx = s.vel.x - s.wind.x;
+    const rvy = s.vel.y - s.wind.y;
+    const rvz = s.vel.z - s.wind.z;
+    const relSpeed = Math.hypot(rvx, rvy, rvz);
+    const dragScale = p.dragLin + p.dragQuad * relSpeed;
+    const vUp = rvx * up.x + rvy * up.y + rvz * up.z;
+    const dragX = dragScale * (0.88 * (rvx - vUp * up.x) + 1.18 * vUp * up.x);
+    const dragY = dragScale * (0.88 * (rvy - vUp * up.y) + 1.18 * vUp * up.y);
+    const dragZ = dragScale * (0.88 * (rvz - vUp * up.z) + 1.18 * vUp * up.z);
+    const ax = (up.x * effectiveThrust - dragX) / p.mass;
+    const ay = (up.y * effectiveThrust - dragY) / p.mass - 9.81;
+    const az = (up.z * effectiveThrust - dragZ) / p.mass;
 
     const prevY = s.pos.y;
     s.vel.x += ax * dt;
@@ -448,9 +648,16 @@ export class QuadSim {
     const gy = w.z * ix * w.x - w.x * iz * w.z;
     const gz = w.x * iy * w.y - w.y * ix * w.x;
 
-    const dwx = (tauX - p.angDrag * w.x - gx) / ix;
-    const dwy = (tauY - p.angDrag * w.y - gy) / iy;
-    const dwz = (tauZ - p.angDrag * w.z - gz) / iz;
+    // Gusts also shove the airframe around, not just translate it. The
+    // disturbance fades near the ground, where the air is calmer.
+    const gustiness =
+      input.armed && heightAbove > 0.15
+        ? clamp(p.windSpeed / 10, 0, 1) * p.windGust
+        : 0;
+    const gt = s.time;
+    const dwx = (tauX - p.angDrag * w.x - gx) / ix + gustiness * 0.35 * Math.sin(gt * 2.1);
+    const dwy = (tauY - p.angDrag * w.y - gy) / iy + gustiness * 0.2 * Math.sin(gt * 1.6 + 2);
+    const dwz = (tauZ - p.angDrag * w.z - gz) / iz + gustiness * 0.35 * Math.sin(gt * 2.4 + 4);
 
     w.x += dwx * dt;
     w.y += dwy * dt;

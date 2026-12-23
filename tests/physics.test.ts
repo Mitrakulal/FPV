@@ -1,6 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { QuadSim, DEFAULT_PARAMS, type Inputs } from '../apps/sim/src/physics.ts';
+import {
+  QuadSim,
+  DEFAULT_PARAMS,
+  actualRateDeg,
+  throttleCurveValue,
+  restingVoltage,
+  type Inputs,
+  type QuadParams,
+} from '../apps/sim/src/physics.ts';
 
 const DT = 0.001;
 
@@ -315,3 +323,162 @@ test('a dead quad settles on a raised deck, not the floor', () => {
   assert.ok(Math.abs(s.state.pos.y - 5.02) < 0.01, `pos.y ${s.state.pos.y}`);
 });
 
+
+
+// ---------------------------------------------------------------- v0.4 feel
+
+function simWith(overrides: Partial<QuadParams>): QuadSim {
+  return new QuadSim({ ...DEFAULT_PARAMS, ...overrides });
+}
+
+test('actual rates: soft centre, exact max at full stick', () => {
+  assert.equal(actualRateDeg(1, 220, 800, 0.55), 800);
+  assert.equal(actualRateDeg(-1, 220, 800, 0.55), -800);
+  assert.equal(actualRateDeg(0, 220, 800, 0.55), 0);
+  const half = actualRateDeg(0.5, 220, 800, 0.55);
+  assert.ok(half > 150 && half < 320, `half stick ${half} deg/s should be well under linear 400`);
+  // More expo = softer middle, same endpoints.
+  assert.ok(actualRateDeg(0.5, 220, 800, 0.9) < actualRateDeg(0.5, 220, 800, 0.1));
+});
+
+test('throttle curve: identity by default, mid pinned, expo softens', () => {
+  assert.ok(Math.abs(throttleCurveValue(0.37, 0, 0.5) - 0.37) < 1e-9);
+  assert.ok(Math.abs(throttleCurveValue(0.5, 0, 0.35) - 0.35) < 1e-9);
+  assert.equal(throttleCurveValue(0, 0.5, 0.4), 0);
+  assert.equal(throttleCurveValue(1, 0.5, 0.4), 1);
+  assert.ok(throttleCurveValue(0.5, 0.6, 0.5) < 0.5);
+});
+
+test('air mode keeps attitude authority at zero throttle; without it, it dies', () => {
+  const dive: Inputs = { throttle: 0, roll: 1, pitch: 0, yaw: 0, armed: true, angle: false };
+
+  const air = simWith({ airMode: true });
+  air.reset();
+  air.state.pos.y = 30;
+  for (let i = 0; i < 300; i++) air.step(DT, dive);
+  assert.ok(Math.abs(air.state.omega.z) > 2, `air mode roll rate ${air.state.omega.z}`);
+  const idle = DEFAULT_PARAMS.idleThrottle ** 2;
+  assert.ok(
+    air.state.motors.every((m) => m >= idle * 0.8),
+    `motors ${air.state.motors} dropped below idle`,
+  );
+
+  const noAir = simWith({ airMode: false });
+  noAir.reset();
+  noAir.state.pos.y = 30;
+  for (let i = 0; i < 300; i++) noAir.step(DT, dive);
+  assert.ok(Math.abs(noAir.state.omega.z) < 0.2, `no-air roll rate ${noAir.state.omega.z}`);
+  assert.ok(noAir.state.motors.every((m) => m < 0.01), `motors ${noAir.state.motors}`);
+});
+
+test('wind pushes a hovering quad downwind', () => {
+  const s = simWith({ windSpeed: 6, windDirectionDeg: 90, windGust: 0 });
+  s.reset();
+  s.state.pos.y = 20;
+  const h = s.hoverThrottle();
+  for (let i = 0; i < 2000; i++) s.step(DT, freeze(s, h));
+  assert.ok(Math.abs(s.state.wind.x - 6) < 0.01, `wind.x ${s.state.wind.x}`);
+  assert.ok(s.state.vel.x > 1, `vel.x ${s.state.vel.x} should drift with the wind`);
+  assert.ok(s.state.pos.x > 1, `pos.x ${s.state.pos.x}`);
+});
+
+test('gusts make the wind breathe instead of blowing steady', () => {
+  const s = simWith({ windSpeed: 5, windDirectionDeg: 0, windGust: 1 });
+  s.reset();
+  s.state.pos.y = 20;
+  let lo = Infinity;
+  let hi = -Infinity;
+  for (let i = 0; i < 8000; i++) {
+    s.step(DT, freeze(s, s.hoverThrottle()));
+    const mag = Math.hypot(s.state.wind.x, s.state.wind.z);
+    lo = Math.min(lo, mag);
+    hi = Math.max(hi, mag);
+  }
+  assert.ok(hi - lo > 1.5, `gust range ${lo.toFixed(2)}..${hi.toFixed(2)} m/s`);
+});
+
+test('ground effect lifts harder in the last prop-diameter', () => {
+  const low = sim();
+  low.reset();
+  low.state.pos.y = 0.1;
+  const high = sim();
+  high.reset();
+  high.state.pos.y = 5;
+  const h = low.hoverThrottle();
+  for (let i = 0; i < 500; i++) {
+    low.step(DT, freeze(low, h));
+    high.step(DT, freeze(high, h));
+  }
+  assert.ok(low.state.groundEffect > 1.04, `low GE ${low.state.groundEffect}`);
+  assert.ok(high.state.groundEffect < 1.01, `high GE ${high.state.groundEffect}`);
+  assert.ok(low.state.vel.y > high.state.vel.y + 0.2, `low vy ${low.state.vel.y}, high vy ${high.state.vel.y}`);
+});
+
+test('battery drains: current, mAh, sagging voltage, rising hover throttle', () => {
+  const s = sim();
+  s.reset();
+  s.state.pos.y = 20;
+  const freshHover = s.hoverThrottle();
+  for (let i = 0; i < 10000; i++) s.step(DT, freeze(s, freshHover));
+  assert.ok(s.state.currentA > 4 && s.state.currentA < 16, `hover current ${s.state.currentA}A`);
+  assert.ok(s.state.chargeMah > 15, `used ${s.state.chargeMah}mAh in 10s hover`);
+  assert.ok(s.state.soc < 1 && s.state.voltage < 25.2, `soc ${s.state.soc}, V ${s.state.voltage}`);
+  assert.equal(s.state.lowBattery, false);
+
+  // Nearly empty pack: warning on, and hover needs more stick than fresh.
+  s.state.chargeMah = DEFAULT_PARAMS.packCapacityMah * 0.9;
+  s.step(DT, freeze(s, freshHover));
+  assert.equal(s.state.lowBattery, true);
+  assert.ok(s.hoverThrottle() > freshHover + 0.02, `tired hover ${s.hoverThrottle()} vs fresh ${freshHover}`);
+
+  // Reset is a fresh pack.
+  s.reset();
+  assert.equal(s.state.chargeMah, 0);
+  assert.equal(s.state.soc, 1);
+});
+
+test('resting voltage falls monotonically with charge', () => {
+  assert.ok(Math.abs(restingVoltage(1, 25.2) - 25.2) < 1e-9);
+  assert.ok(restingVoltage(0.5, 25.2) > restingVoltage(0.2, 25.2));
+  assert.ok(restingVoltage(0.2, 25.2) > restingVoltage(0, 25.2));
+});
+
+test('vortex ring state: descending into your own wash loses thrust', () => {
+  const stuck = sim();
+  stuck.reset();
+  stuck.state.pos.y = 30;
+  stuck.state.vel = { x: 0, y: -6, z: 0 };
+  const escaping = sim();
+  escaping.reset();
+  escaping.state.pos.y = 30;
+  escaping.state.vel = { x: 0, y: -6, z: -10 }; // forward speed clears the wash
+  const h = stuck.hoverThrottle();
+  for (let i = 0; i < 500; i++) {
+    stuck.step(DT, freeze(stuck, h));
+    escaping.step(DT, freeze(escaping, h));
+  }
+  assert.ok(
+    stuck.state.vel.y < escaping.state.vel.y - 0.3,
+    `VRS vy ${stuck.state.vel.y.toFixed(2)} vs escaping vy ${escaping.state.vel.y.toFixed(2)}`,
+  );
+});
+
+test('drag is anisotropic: falling flat brakes harder than knife-edge', () => {
+  const flat = sim();
+  flat.reset();
+  flat.state.pos.y = 30;
+  flat.state.vel = { x: 0, y: -10, z: 0 };
+  const edge = sim();
+  edge.reset();
+  edge.state.pos.y = 30;
+  edge.state.vel = { x: 0, y: -10, z: 0 };
+  edge.state.quat = { x: 0, y: 0, z: Math.SQRT1_2, w: Math.SQRT1_2 }; // disc vertical
+  for (let i = 0; i < 500; i++) {
+    flat.step(DT, idle);
+    edge.step(DT, idle);
+  }
+  assert.ok(
+    flat.state.vel.y > edge.state.vel.y + 0.2,
+    `flat vy ${flat.state.vel.y.toFixed(2)} vs edge vy ${edge.state.vel.y.toFixed(2)}`,
+  );
+});
