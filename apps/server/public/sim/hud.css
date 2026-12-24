@@ -776,3 +776,106 @@ body.hide-hud .help {
     max-width: 56vw;
   }
 }
+
+/* ------------------------------------------------------------ tuning */
+#voltLine.low {
+  color: var(--danger);
+  animation: lowbatt 1s steps(2, start) infinite;
+}
+@keyframes lowbatt {
+  50% { opacity: 0.35; }
+}
+.tuning {
+  position: fixed;
+  inset: 0;
+  z-index: 11;
+  display: grid;
+  place-items: center;
+  padding: 22px;
+  overflow: auto;
+  background: rgb(2 5 8 / 0.62);
+  backdrop-filter: blur(6px) saturate(0.85);
+}
+.tuning[hidden] { display: none; }
+.tuning-card {
+  width: min(760px, 100%);
+  padding: 26px 30px 20px;
+  border: 1px solid rgb(200 225 245 / 0.14);
+  background: linear-gradient(145deg, rgb(9 15 21 / 0.92), rgb(4 8 12 / 0.96));
+  box-shadow: 0 30px 80px rgb(0 0 0 / 0.65);
+}
+.tuning-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 16px;
+  margin-bottom: 18px;
+}
+.tuning-title {
+  margin: 4px 0 0;
+  font-size: 26px;
+  letter-spacing: 0.22em;
+  color: #eef6ff;
+}
+.tuning-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 14px 30px;
+}
+.tune-row {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 4px 12px;
+  align-items: baseline;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  color: #8fa6bb;
+}
+.tune-row output {
+  color: #d9e6f4;
+  font-family: var(--osd-font);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+.tune-row input[type="range"] {
+  grid-column: 1 / -1;
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  height: 3px;
+  background: rgb(200 225 245 / 0.16);
+  cursor: pointer;
+  outline: none;
+}
+.tune-row input[type="range"]::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 12px; height: 12px; border: 0; border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 8px rgb(53 224 138 / 0.7);
+}
+.tune-row input[type="range"]::-moz-range-thumb {
+  width: 12px; height: 12px; border: 0; border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 8px rgb(53 224 138 / 0.7);
+}
+.tune-row input[type="checkbox"] {
+  grid-column: 1 / -1;
+  width: 16px; height: 16px;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+.tuning-foot {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 16px;
+  margin-top: 20px;
+  font-size: 10px;
+  letter-spacing: 0.06em;
+  color: #607387;
+}
+@media (max-width: 680px) {
+  .tuning-grid { grid-template-columns: 1fr; }
+  .tuning-card { padding: 20px 16px 16px; }
+}

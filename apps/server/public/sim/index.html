@@ -6,7 +6,7 @@
     <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
     <meta name="theme-color" content="#05070a" />
     <title>FPV Rig — sim</title>
-    <link rel="stylesheet" href="./hud.css?v=13" />
+    <link rel="stylesheet" href="./hud.css?v=14" />
   </head>
   <body>
     <canvas id="view"></canvas>
@@ -41,11 +41,14 @@
         <div class="mapbar">
           <span class="mapname" id="mapName">AIRFIELD + PARK</span>
           <button class="mapbtn" id="mapBtn" type="button">MAPS</button>
+          <button class="mapbtn" id="tuneBtn" type="button">TUNE</button>
         </div>
       </div>
 
       <div class="corner br osd">
-        <div class="line mono big"><span id="volts">25.2</span>V</div>
+        <div class="line mono big" id="voltLine"><span id="volts">25.2</span>V</div>
+        <div class="line mono dim" id="packLine">0mAh · 0.0A</div>
+        <div class="line mono dim" id="windLine">wind calm</div>
         <div class="line mono" id="progress">FREE FLIGHT</div>
         <div class="line mono"><span id="alt">0.0</span>m · <span id="spd">0.0</span>m/s</div>
         <div class="line mono dim"><span id="tilt">0°</span> tilt</div>
@@ -61,6 +64,23 @@
     </div>
 
     <div id="vignette"></div>
+
+    <div id="tuning" class="tuning" hidden>
+      <div class="tuning-card">
+        <header class="tuning-head">
+          <div>
+            <div class="menu-eyebrow">FLIGHT FEEL · v0.4</div>
+            <h2 class="tuning-title">TUNING</h2>
+          </div>
+          <button class="mapbtn" id="tuneClose" type="button">CLOSE · T</button>
+        </header>
+        <div class="tuning-grid" id="tuningGrid"></div>
+        <footer class="tuning-foot">
+          <span id="tuningNote">Saved on this laptop. Wind applies outdoors only; a fresh pack comes with every restart.</span>
+          <button class="mapbtn" id="tuneReset" type="button">RESET DEFAULTS</button>
+        </footer>
+      </div>
+    </div>
 
     <div id="menu" class="menu" hidden>
       <div class="menu-grid-bg"></div>
@@ -116,11 +136,11 @@
 
     <div id="help" class="help">
       <strong>keys</strong> · W/S throttle · A/D yaw · arrows pitch/roll · Space arm · R restart · C camera ·
-      [ ] tilt · V analog look · M mute · H hide · Esc maps · <strong>pad</strong> left stick throttle/yaw,
+      [ ] tilt · V analog look · T tuning · M mute · H hide · Esc maps · <strong>pad</strong> left stick throttle/yaw,
       right stick pitch/roll, A arm, B reset ·
       <span id="helpPhone">phone: open /tx/ over adb reverse</span>
     </div>
 
-    <script type="module" src="./sim.js?v=13"></script>
+    <script type="module" src="./sim.js?v=14"></script>
   </body>
 </html>

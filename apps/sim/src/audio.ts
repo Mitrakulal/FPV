@@ -29,6 +29,10 @@ export interface AudioFrame {
   bumpSpeed: number;
   landings: number;
   landingImpact: number;
+  /** Ambient wind speed (m/s) so gusts are audible even in a hover. */
+  windSpeed?: number;
+  /** Flash/beep the low-pack warning like a real buzzer. */
+  lowBattery?: boolean;
 }
 
 interface MotorVoice {
@@ -98,6 +102,7 @@ export class SimAudio {
   private wasArmed = false;
   private wasCrashed = false;
   private lastSpeed = 0;
+  private lastLowBeepAt = -10;
   private lastBumps = 0;
   private lastLandings = 0;
   private lastBumpAt = -10;
@@ -254,8 +259,17 @@ export class SimAudio {
       voice.filter.frequency.setTargetAtTime(cutoff, t, 0.06);
     }
 
+    // Low-pack buzzer: a short double beep every couple of seconds.
+    if (active && frame.armed && frame.lowBattery && t - this.lastLowBeepAt > 2) {
+      this.lastLowBeepAt = t;
+      this.tone(t + 0.02, 1568, 0.07, 0.03);
+      this.tone(t + 0.13, 1568, 0.07, 0.03);
+    }
+
     // --------------------------------------------------------------- wind
-    const speed = frame.paused ? 0 : Math.max(0, frame.speed);
+    const speed = frame.paused
+      ? 0
+      : Math.max(0, frame.speed, (frame.windSpeed ?? 0) * 0.8);
     const indoor = this.environment === 'indoor';
     const avg = active
       ? (frame.motors[0] + frame.motors[1] + frame.motors[2] + frame.motors[3]) / 4
