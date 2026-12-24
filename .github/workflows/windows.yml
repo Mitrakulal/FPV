@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build:
@@ -66,3 +66,17 @@ jobs:
             dist/release/FPV-Rig-*/START-HERE.txt
             dist/release/FPV-Rig-*/THIRD-PARTY.md
           if-no-files-found: warn
+      - name: Publish release assets
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          $tag = $env:GITHUB_REF_NAME
+          $assets = Get-ChildItem dist/release/*-Setup.exe, dist/release/*-portable.zip, dist/release/SHA256SUMS.txt | ForEach-Object { $_.FullName }
+          gh release view $tag *> $null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $tag @assets --clobber
+          } else {
+            gh release create $tag @assets --title "FPV Rig $tag" --generate-notes
+          }
