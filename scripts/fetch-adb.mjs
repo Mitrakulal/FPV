@@ -23,18 +23,12 @@ fs.writeFileSync(zip, Buffer.from(await response.arrayBuffer()));
 
 fs.mkdirSync(tools, { recursive: true });
 console.log('[adb] extracting...');
-// Call Windows PowerShell 5.1 explicitly: on current GitHub runners
-// 'powershell.exe' can resolve to PowerShell 7, whose Archive module
-// calls an ExtractToDirectory overload that does not exist and fails.
+// Use the in-box bsdtar, not PowerShell: on current GitHub windows runners
+// Expand-Archive loads PowerShell 7's Archive module (via PSModulePath),
+// which calls an ExtractToDirectory overload that does not exist.
 const windir = process.env.WINDIR ?? 'C:\\Windows';
-const windowsPowerShell = path.join(windir, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
-execFileSync(fs.existsSync(windowsPowerShell) ? windowsPowerShell : 'powershell.exe', [
-  '-NoProfile',
-  '-NonInteractive',
-  '-Command',
-  `Expand-Archive -LiteralPath '${zip.replace(/'/g, "''")}' -DestinationPath '${tools.replace(/'/g, "''")}' -Force`,
-], { stdio: 'inherit' });
-fs.rmSync(zip, { force: true });
+const systemTar = path.join(windir, 'System32', 'tar.exe');
+execFileSync(fs.existsSync(systemTar) ? systemTar : 'tar.exe', ['-xf', zip, '-C', tools], { stdio: 'inherit' });
 
 if (!fs.existsSync(adb)) {
   throw new Error(`adb.exe was not found after extracting platform-tools: ${adb}`);

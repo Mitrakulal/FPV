@@ -54,14 +54,12 @@ function findCsc() {
 
 const csc = findCsc();
 
-// Call Windows PowerShell 5.1 explicitly for Compress-Archive: on current
-// GitHub runners 'powershell.exe' can resolve to PowerShell 7, whose Archive
-// module is broken (missing ExtractToDirectory overload).
-const windowsPowerShell = path.join(
-  process.env.WINDIR ?? 'C:\\Windows',
-  'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe',
-);
-const powershell = fs.existsSync(windowsPowerShell) ? windowsPowerShell : 'powershell.exe';
+
+// Use the in-box bsdtar for zips, not PowerShell: on current GitHub windows
+// runners Compress-Archive loads PowerShell 7's Archive module (via
+// PSModulePath), which is broken there (missing ExtractToDirectory overload).
+const systemTar = path.join(process.env.WINDIR ?? 'C:\\Windows', 'System32', 'tar.exe');
+const tar = fs.existsSync(systemTar) ? systemTar : 'tar.exe';
 
 const common = path.join(root, 'packaging', 'installer', 'Common.cs');
 
@@ -147,12 +145,7 @@ write(path.join(appDir, 'THIRD-PARTY.md'), [
 fs.mkdirSync(releaseRoot, { recursive: true });
 if (fs.existsSync(zipPath)) fs.rmSync(zipPath, { force: true });
 console.log('[package] creating portable zip...');
-run(powershell, [
-  '-NoProfile',
-  '-NonInteractive',
-  '-Command',
-  `Compress-Archive -LiteralPath '${appDir.replace(/'/g, "''")}' -DestinationPath '${zipPath.replace(/'/g, "''")}' -CompressionLevel Optimal`,
-]);
+run(tar, ['-a', '-cf', zipPath, '-C', releaseRoot, appName]);
 
 console.log('[package] building installer payload...');
 copy(appDir, payloadDir);
@@ -172,12 +165,7 @@ write(path.join(payloadDir, 'START-HERE.txt'), [
 compileCSharp([path.join(root, 'packaging', 'installer', 'Uninstaller.cs')], path.join(payloadDir, 'Uninstall.exe'));
 
 if (fs.existsSync(payloadZip)) fs.rmSync(payloadZip, { force: true });
-run(powershell, [
-  '-NoProfile',
-  '-NonInteractive',
-  '-Command',
-  `Compress-Archive -Path '${path.join(payloadDir, '*').replace(/'/g, "''")}' -DestinationPath '${payloadZip.replace(/'/g, "''")}' -CompressionLevel Optimal`,
-]);
+run(tar, ['-a', '-cf', payloadZip, '-C', payloadDir, ...fs.readdirSync(payloadDir)]);
 
 console.log('[package] embedding payload and building setup...');
 compileCSharp([path.join(root, 'packaging', 'installer', 'Installer.cs')], setupPath, ['/resource:' + payloadZip + ',payload.zip']);
