@@ -1,8 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.4.0 — Feel: air mode, wind and a draining battery
 
-- **v0.4 "Feel" (in progress): air mode** — armed motors idle and keep full attitude
+- **Air mode** — armed motors idle and keep full attitude
   authority at zero throttle, with Betaflight-style mixer shifting so rotation in a dive
   does not add a thrust jump. Switching air mode off in the tuning panel restores the
   dead-stick fall.
