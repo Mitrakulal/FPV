@@ -23,7 +23,12 @@ fs.writeFileSync(zip, Buffer.from(await response.arrayBuffer()));
 
 fs.mkdirSync(tools, { recursive: true });
 console.log('[adb] extracting...');
-execFileSync('powershell.exe', [
+// Call Windows PowerShell 5.1 explicitly: on current GitHub runners
+// 'powershell.exe' can resolve to PowerShell 7, whose Archive module
+// calls an ExtractToDirectory overload that does not exist and fails.
+const windir = process.env.WINDIR ?? 'C:\\Windows';
+const windowsPowerShell = path.join(windir, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+execFileSync(fs.existsSync(windowsPowerShell) ? windowsPowerShell : 'powershell.exe', [
   '-NoProfile',
   '-NonInteractive',
   '-Command',

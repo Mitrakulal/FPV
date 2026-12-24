@@ -53,6 +53,16 @@ function findCsc() {
 }
 
 const csc = findCsc();
+
+// Call Windows PowerShell 5.1 explicitly for Compress-Archive: on current
+// GitHub runners 'powershell.exe' can resolve to PowerShell 7, whose Archive
+// module is broken (missing ExtractToDirectory overload).
+const windowsPowerShell = path.join(
+  process.env.WINDIR ?? 'C:\\Windows',
+  'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe',
+);
+const powershell = fs.existsSync(windowsPowerShell) ? windowsPowerShell : 'powershell.exe';
+
 const common = path.join(root, 'packaging', 'installer', 'Common.cs');
 
 function compileCSharp(source, output, extraArgs = []) {
@@ -137,7 +147,7 @@ write(path.join(appDir, 'THIRD-PARTY.md'), [
 fs.mkdirSync(releaseRoot, { recursive: true });
 if (fs.existsSync(zipPath)) fs.rmSync(zipPath, { force: true });
 console.log('[package] creating portable zip...');
-run('powershell.exe', [
+run(powershell, [
   '-NoProfile',
   '-NonInteractive',
   '-Command',
@@ -162,7 +172,7 @@ write(path.join(payloadDir, 'START-HERE.txt'), [
 compileCSharp([path.join(root, 'packaging', 'installer', 'Uninstaller.cs')], path.join(payloadDir, 'Uninstall.exe'));
 
 if (fs.existsSync(payloadZip)) fs.rmSync(payloadZip, { force: true });
-run('powershell.exe', [
+run(powershell, [
   '-NoProfile',
   '-NonInteractive',
   '-Command',
